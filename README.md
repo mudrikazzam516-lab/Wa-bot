@@ -13,14 +13,19 @@ or a WhatsApp API account.
 
 ## Build
 
-Open this repository in Android Studio and build the `app` configuration, or run:
+Run **Actions → Build Release APK → Run workflow** and download the `WaBot-release-apk` artifact. The workflow
+generates a temporary signing key if no signing secrets are configured; that APK can be installed but cannot be
+updated by a later build. To use a persistent signing key, configure `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD`
+as GitHub Actions secrets. Never commit a keystore or its password.
+
+For a local build, open this repository in Android Studio and build the `app` configuration, or run:
 
 ```sh
-gradle assembleDebug
+gradle assembleRelease
 ```
 
-The GitHub Actions workflow also builds the debug APK on pushes to `main`/`master` and on manual runs. Download
-the `WaBot-debug-apk` artifact from the completed workflow.
+This project signs local release builds with the debug key when no signing environment variables are set. It is
+for testing only; use a stable, private release key for distribution.
 
 ## Set up on Android
 
@@ -36,3 +41,4 @@ the `WaBot-debug-apk` artifact from the completed workflow.
 - Android does not allow the app to enumerate WhatsApp chats. Group notifications must be enabled for chat discovery.
 - AI replies require an API key from the selected AI provider. The key is stored locally in the app's preferences; AI requests are sent to the configured provider.
 - Use automatic replies responsibly. Enable the cooldown and avoid sharing sensitive chat content with an AI provider.
+- A release signature does not make Android or Play Protect trust a sideloaded app. Publishing through Google Play is the appropriate route for public distribution.

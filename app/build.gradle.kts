@@ -7,6 +7,20 @@ android {
     namespace = "com.wabot.ai"
     compileSdk = 34
 
+    val releaseKeystorePath = System.getenv("KEYSTORE_PATH")
+    val releaseSigningConfig = if (releaseKeystorePath == null) {
+        null
+    } else {
+        signingConfigs.create("release") {
+            storeFile = file(releaseKeystorePath)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+                ?: error("KEYSTORE_PASSWORD is required when KEYSTORE_PATH is set")
+            keyAlias = System.getenv("KEY_ALIAS") ?: "wabot"
+            keyPassword = System.getenv("KEY_PASSWORD")
+                ?: error("KEY_PASSWORD is required when KEYSTORE_PATH is set")
+        }
+    }
+
     defaultConfig {
         applicationId = "com.wabot.ai"
         minSdk = 24
@@ -18,6 +32,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = releaseSigningConfig ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

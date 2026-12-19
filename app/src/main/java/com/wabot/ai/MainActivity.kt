@@ -67,7 +67,7 @@ class MainActivity : AppCompatActivity() {
 
         section(root, "AI BRAIN", "Connect an AI provider. Your API key stays in this app's local preferences.") {
             label(this, "Provider")
-            provider = Spinner(this)
+            provider = Spinner(this@MainActivity)
             provider.adapter = ArrayAdapter(
                 this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("Anthropic (Claude)", "OpenAI-compatible (OpenAI, Gemini, Groq, OpenRouter…)"),

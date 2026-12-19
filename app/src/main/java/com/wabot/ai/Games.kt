@@ -50,7 +50,9 @@ object Scores {
 object Games {
     private class Guess(val n: Int) { var tries = 0 }
     private class Hang(val word: String) { val guessed = mutableSetOf<Char>(); var lives = 6 }
-    private class Quest(val letter: String, val text: String, val points: Int)
+    private class Quest(val letter: String, val text: String, val points: Int, val display: String) {
+        val at = System.currentTimeMillis()
+    }
 
     private val guesses = HashMap<String, Guess>()
     private val hangs = HashMap<String, Hang>()
@@ -59,6 +61,8 @@ object Games {
     private class Bomb(val letter: Char)
     private val bombs = HashMap<String, Bomb>()
     private val bombLetters = "ABCDEGHIJKLMNPRSTUW"
+    private val pendingRps = HashSet<String>()
+    private val pendingBall = HashSet<String>()
 
     @Synchronized
     fun handle(
@@ -71,8 +75,8 @@ object Games {
     }
 
     /**
-     * Plain messages (no prefix) while a game is running count as answers,
-     * so players don't have to type .a <answer>. Returns null if the message is not an answer.
+     * Plain messages (no prefix) while a game is waiting for an answer count as the answer,
+     * so players just reply. Returns null if the message is not an answer.
      */
     @Synchronized
     fun tryAnswer(prefs: Prefs, chat: String, sender: String, text: String): String? {
@@ -80,21 +84,26 @@ object Games {
         if (t.isEmpty()) return null
         val c = GameCtx(prefs, chat, sender, t)
 
+        // ---- bomb: a short word (1-3 words) starting with the letter ----
         val b = bombs[chat]
         if (b != null) {
-            val word = t.lowercase()
-            if (word.length >= 2 && word.all { it.isLetter() }) {
+            val word = t.trim { !it.isLetter() }
+            val parts = word.split(Regex("\\s+"))
+            if (word.length >= 2 && parts.size <= 3 && word.all { it.isLetter() || it == ' ' || it == '-' }) {
                 return if (word.first().uppercaseChar() == b.letter) {
                     bombs.remove(chat)
                     score(c, 3)
-                    "✅ $sender menang! \"$t\" bermula dengan \"${b.letter}\" (+3 mata)"
-                } else {
+                    "✅ $sender menang! \"$word\" bermula dengan \"${b.letter}\" (+3 mata)"
+                } else if (parts.size == 1) {
                     "❌ Mesti bermula dengan huruf \"${b.letter}\""
+                } else {
+                    null
                 }
             }
             return null
         }
 
+        // ---- trivia / math ----
         val q = quests[chat]
         if (q != null) {
             val l = t.lowercase()
@@ -106,12 +115,26 @@ object Games {
             if (isAnswer) return answer(c)
         }
 
+        // ---- guess the number ----
         if (guesses.containsKey(chat) && t.toIntOrNull() != null) return guess(c)
 
+        // ---- hangman ----
         val h = hangs[chat]
         if (h != null) {
             val l = t.lowercase()
             if (l.all { it.isLetter() } && (l.length == 1 || l.length == h.word.length)) return hguess(c)
+        }
+
+        // ---- rock paper scissors / 8ball waiting for input ----
+        if (pendingRps.contains(chat)) {
+            if (t.lowercase() in setOf("r", "p", "s", "rock", "paper", "scissors", "batu", "kertas", "gunting")) {
+                pendingRps.remove(chat)
+                return rps(c)
+            }
+        }
+        if (pendingBall.contains(chat) && t.endsWith("?")) {
+            pendingBall.remove(chat)
+            return ball(c)
         }
         return null
     }
@@ -225,16 +248,24 @@ object Games {
     private fun flip(c: GameCtx) = if (Random.nextBoolean()) "🪙 *Heads!*" else "🪙 *Tails!*"
 
     private fun ball(c: GameCtx): String {
-        if (c.args.isBlank()) return "Usage: ${c.p}8ball <question>"
+        if (c.args.isBlank()) {
+            pendingBall.add(c.chat)
+            return "🎱 Ask me a yes/no question (end it with ?) – just reply!"
+        }
         return "🎱 ${ballAnswers.random()}"
     }
 
     private fun rps(c: GameCtx): String {
         val map = mapOf(
             "r" to "rock", "rock" to "rock", "p" to "paper", "paper" to "paper",
-            "s" to "scissors", "scissors" to "scissors"
+            "s" to "scissors", "scissors" to "scissors",
+            "batu" to "rock", "kertas" to "paper", "gunting" to "scissors"
         )
-        val me = map[c.args.trim().lowercase()] ?: return "Usage: ${c.p}rps rock|paper|scissors"
+        if (c.args.isBlank()) {
+            pendingRps.add(c.chat)
+            return "✊ ✋ ✌️ Rock, paper or scissors? Just reply with your choice!"
+        }
+        val me = map[c.args.trim().lowercase()] ?: return "Choose rock, paper or scissors."
         val bot = listOf("rock", "paper", "scissors").random()
         val emoji = mapOf("rock" to "🪨", "paper" to "📄", "scissors" to "✂️")
         val iWin = (me == "rock" && bot == "scissors") || (me == "paper" && bot == "rock") ||
@@ -252,7 +283,7 @@ object Games {
         if (a == "stop") { guesses.remove(c.chat); return "Guess game stopped." }
         if (a.isEmpty() || a == "start") {
             guesses[c.chat] = Guess(Random.nextInt(1, 101))
-            return "🔢 I'm thinking of a number between 1 and 100.\nGuess with ${c.p}guess <number>"
+            return "🔢 I'm thinking of a number between 1 and 100.\nJust reply with a number"
         }
         val g = guesses[c.chat] ?: return "No game running. Start one with ${c.p}guess"
         val n = a.toIntOrNull() ?: return "Send a number, e.g. ${c.p}guess 42"
@@ -269,19 +300,29 @@ object Games {
         }
     }
 
+    private fun stillRunning(c: GameCtx, q: Quest) =
+        "⏳ Soalan masih aktif! Just reply with your answer.\n\n${q.display}\n(${c.p}stop to cancel)"
+
     private fun trivia(c: GameCtx): String {
+        quests[c.chat]?.let {
+            if (System.currentTimeMillis() - it.at < 60000) return stillRunning(c, it)
+        }
         val t = triviaBank.random()
         val correct = t[1]
         val opts = t.drop(1).shuffled()
         val letter = ('a' + opts.indexOf(correct)).toString()
-        quests[c.chat] = Quest(letter, correct.lowercase(), 3)
         val sb = StringBuilder("❓ *Trivia*\n${t[0]}\n\n")
         opts.forEachIndexed { i, o -> sb.append("${'A' + i}) $o\n") }
-        sb.append("\nAnswer with ${c.p}a <letter>")
-        return sb.toString()
+        sb.append("\nJust reply with the letter (A-D) or the answer")
+        val text = sb.toString().trim()
+        quests[c.chat] = Quest(letter, correct.lowercase(), 3, text)
+        return text
     }
 
     private fun math(c: GameCtx): String {
+        quests[c.chat]?.let {
+            if (System.currentTimeMillis() - it.at < 60000) return stillRunning(c, it)
+        }
         val a = Random.nextInt(2, 30)
         val b = Random.nextInt(2, 12)
         val (q, ans) = when (Random.nextInt(3)) {
@@ -289,8 +330,9 @@ object Games {
             1 -> "${a + b} - $b" to a
             else -> "$a × $b" to (a * b)
         }
-        quests[c.chat] = Quest("", ans.toString(), 2)
-        return "🧮 *Quick Math*\nWhat is $q ?\nAnswer with ${c.p}a <number>"
+        val text = "🧮 *Quick Math*\nWhat is $q ?\nJust reply with the number"
+        quests[c.chat] = Quest("", ans.toString(), 2, text)
+        return text
     }
 
     private fun answer(c: GameCtx): String {
@@ -313,7 +355,7 @@ object Games {
         if (c.args.trim().lowercase() == "stop") { hangs.remove(c.chat); return "Hangman stopped." }
         val h = Hang(hangWords.random())
         hangs[c.chat] = h
-        return "🪢 *Hangman*\n${render(h)}\nLives: 6 ❤️\nGuess with ${c.p}h <letter> (or the whole word)"
+        return "🪢 *Hangman*\n${render(h)}\nLives: 6 ❤️\nJust reply with a letter (or the whole word)"
     }
 
     private fun hguess(c: GameCtx): String {
@@ -396,6 +438,7 @@ object Games {
 
     private fun stopAll(c: GameCtx): String {
         guesses.remove(c.chat); hangs.remove(c.chat); quests.remove(c.chat); bombs.remove(c.chat)
+        pendingRps.remove(c.chat); pendingBall.remove(c.chat)
         return "🛑 All running games stopped."
     }
 

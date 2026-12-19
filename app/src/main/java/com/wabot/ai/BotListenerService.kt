@@ -1,9 +1,13 @@
 package com.wabot.ai
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,18 +20,53 @@ import androidx.core.app.RemoteInput
  * Reads WhatsApp message notifications and replies through the notification's "Reply" action.
  * Android does not let apps list your WhatsApp chats, so groups are discovered the first time
  * a message notification from them arrives.
+ *
+ * It runs as a foreground service (small "WaBot is running" notification) so phones like Infinix
+ * do not kill it when the app is closed.
  */
 class BotListenerService : NotificationListenerService() {
     private val handler = Handler(Looper.getMainLooper())
-    private val lastSeen = HashMap<String, Long>()
+    private val seen = HashMap<String, LinkedHashSet<String>>()          // messages already handled, per chat
     private val lastReplyAt = HashMap<String, Long>()
-    private val lastNotif = HashMap<String, Notification>()   // newest notification per chat (for timed messages)
+    private val lastNotif = HashMap<String, Notification>()              // newest notification per chat (timed messages)
     private val waPackages = setOf("com.whatsapp", "com.whatsapp.w4b")
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        goForeground()
+    }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         try {
             NotificationListenerService.requestRebind(ComponentName(this, BotListenerService::class.java))
+        } catch (e: Exception) { }
+    }
+
+    private fun goForeground() {
+        try {
+            val channelId = "wabot_running"
+            if (Build.VERSION.SDK_INT >= 26) {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.createNotificationChannel(
+                    NotificationChannel(channelId, "Bot running", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val open = PendingIntent.getActivity(
+                this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("WaBot is running")
+                .setContentText("Listening for WhatsApp commands")
+                .setOngoing(true)
+                .setContentIntent(open)
+                .build()
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1001, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(1001, notif)
+            }
         } catch (e: Exception) { }
     }
 
@@ -54,20 +93,32 @@ class BotListenerService : NotificationListenerService() {
         val prefs = Prefs(this)
         if (isGroup) GroupStore.discover(this, chat)
 
-        val newest = msgs.maxOf { it.timestamp }
-        val prev = lastSeen[chat] ?: (newest - 1)
-        lastSeen[chat] = newest
+        // Work out which messages are NEW. We remember every message we have seen (not just the
+        // newest timestamp), because clock differences made quick replies look "old".
+        val now0 = System.currentTimeMillis()
+        val seenSet = seen.getOrPut(chat) { LinkedHashSet() }
+        val fresh = ArrayList<NotificationCompat.MessagingStyle.Message>()
+        for (m in msgs) {
+            val key = "${m.timestamp}|${m.person?.name}|${m.text}"
+            if (seenSet.add(key)) fresh.add(m)
+        }
+        while (seenSet.size > 80) seenSet.remove(seenSet.first())
 
         if (!prefs.botEnabled) return
         if (isGroup) {
             if (!GroupStore.isEnabled(this, chat)) return
         } else if (!prefs.replyPrivate) return
 
+        val todo = fresh.filter {
+            val ts = if (it.timestamp <= 0L) now0 else it.timestamp
+            now0 - ts < 120_000            // ignore old messages that are only being re-shown
+        }.takeLast(4)
+
         val tag = prefs.replyTag.trim()
         val p = prefs.prefix
         val schedule = scheduler(chat, prefs)
 
-        for (m in msgs.filter { it.timestamp > prev }.takeLast(3)) {
+        for (m in todo) {
             val sender = m.person?.name?.toString()?.trim()
             if (sender.isNullOrEmpty() || sender.equals("You", true)) continue
             val text = m.text?.toString()?.trim() ?: continue

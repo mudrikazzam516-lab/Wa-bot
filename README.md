@@ -11,6 +11,7 @@ It needs no root access, WhatsApp API account, internet connection, or AI API ke
   `{random}` placeholders.
 - Create advanced JavaScript commands with per-chat saved values, points, random choices, and timed game replies.
 - Run built-in games, including timed bomb and answer-by-plain-message game modes.
+- Keep the listener active with a foreground-service notification, with notification permission requested on Android 13 and later.
 
 ## Build
 
@@ -22,7 +23,7 @@ own `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD` GitHub Actions secrets; never comm
 ## First run
 
 1. If Android blocks notification access, go to **Settings → Apps → WaBot → ⋮ → Allow restricted settings**.
-2. Open WaBot, grant **Notification access**, and allow background activity if your device requests it.
+2. Open WaBot, allow notifications on Android 13 and later, grant **Notification access**, and allow background activity if your device requests it.
 3. Choose groups and communities where the bot should reply. Chats appear after their first notification, or
    add them by exact name.
 4. Enable the bot and send `.menu` in an enabled chat.

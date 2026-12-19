@@ -31,9 +31,12 @@ class BotListenerService : NotificationListenerService() {
     private val lastNotif = HashMap<String, Notification>()              // newest notification per chat (timed messages)
     private val waPackages = setOf("com.whatsapp", "com.whatsapp.w4b")
 
+    private fun clean(s: String) = s.replace(Regex("\\p{Cf}"), "").trim()
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         goForeground()
+        BotLog.add(Prefs(this), "🔌 listener connected")
     }
 
     override fun onListenerDisconnected() {
@@ -78,19 +81,25 @@ class BotListenerService : NotificationListenerService() {
     }
 
     private fun process(n: Notification) {
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) ?: return
+        val prefs = Prefs(this)
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+        if (style == null) {
+            BotLog.add(prefs, "· WhatsApp notification without messages – ignored")
+            return
+        }
         val msgs = style.messages
         if (msgs.isEmpty()) return
 
         val titleExtra = n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val convTitle = style.conversationTitle?.toString()
         val isGroup = style.isGroupConversation || !convTitle.isNullOrBlank()
-        val chat = (if (!convTitle.isNullOrBlank()) convTitle else titleExtra)
-            .replace(Regex("\\s*\\(\\d+ (new )?messages?\\)$"), "").trim()
+        val chat = clean(
+            (if (!convTitle.isNullOrBlank()) convTitle else titleExtra)
+                .replace(Regex("\\s*\\(\\d+ (new )?messages?\\)$"), "")
+        )
         if (chat.isEmpty()) return
         lastNotif[chat] = n
 
-        val prefs = Prefs(this)
         if (isGroup) GroupStore.discover(this, chat)
 
         // Work out which messages are NEW. We remember every message we have seen (not just the
@@ -104,46 +113,71 @@ class BotListenerService : NotificationListenerService() {
         }
         while (seenSet.size > 80) seenSet.remove(seenSet.first())
 
-        if (!prefs.botEnabled) return
-        if (isGroup) {
-            if (!GroupStore.isEnabled(this, chat)) return
-        } else if (!prefs.replyPrivate) return
-
         val todo = fresh.filter {
             val ts = if (it.timestamp <= 0L) now0 else it.timestamp
             now0 - ts < 120_000            // ignore old messages that are only being re-shown
         }.takeLast(4)
+
+        if (todo.isEmpty()) return
+        val kind = if (isGroup) "group" else "private"
+        if (!prefs.botEnabled) {
+            BotLog.add(prefs, "⛔ [$chat] bot is switched off in the app")
+            return
+        }
+        if (isGroup) {
+            if (!GroupStore.isEnabled(this, chat)) {
+                BotLog.add(prefs, "⛔ [$chat] not ticked in 'Choose groups' yet")
+                return
+            }
+        } else if (!prefs.replyPrivate) {
+            BotLog.add(prefs, "⛔ [$chat] private chat (turn on 'reply in private chats')")
+            return
+        }
 
         val tag = prefs.replyTag.trim()
         val p = prefs.prefix
         val schedule = scheduler(chat, prefs)
 
         for (m in todo) {
-            val sender = m.person?.name?.toString()?.trim()
-            if (sender.isNullOrEmpty() || sender.equals("You", true)) continue
+            val sender = clean(m.person?.name?.toString() ?: "")
+            if (sender.isEmpty() || sender.equals("You", true)) continue
             val text = m.text?.toString()?.trim() ?: continue
             if (text.isEmpty()) continue
             if (tag.isNotEmpty() && text.startsWith(tag)) continue   // our own reply
 
+            BotLog.add(prefs, "💬 [$chat/$kind] $sender: ${text.take(40)}")
             val isCmd = p.isNotEmpty() && text.startsWith(p) && text.length > p.length
 
             // 1) plain message that answers a running game (no cooldown, must be instant)
             var reply: String? = null
+            var why = ""
             if (!isCmd && prefs.gamesEnabled) {
                 reply = try { Games.tryAnswer(prefs, chat, sender, text) } catch (e: Exception) { null }
+                if (reply != null) why = "game answer"
             }
 
             // 2) commands and word triggers
             if (reply == null) {
                 val keyword = if (isCmd) null else CustomCommands.matchKeyword(prefs, text)
-                if (!isCmd && keyword == null) continue
+                if (!isCmd && keyword == null) {
+                    BotLog.add(prefs, "   ↳ not a command and no game is waiting for an answer in this chat")
+                    continue
+                }
                 val now = System.currentTimeMillis()
-                if (now - (lastReplyAt[chat] ?: 0L) < prefs.cooldownSec * 1000L) continue
+                if (now - (lastReplyAt[chat] ?: 0L) < prefs.cooldownSec * 1000L) {
+                    BotLog.add(prefs, "   ↳ skipped (cooldown)")
+                    continue
+                }
                 reply = try { buildReply(prefs, chat, sender, text, keyword, schedule) } catch (e: Exception) { null }
-                if (reply.isNullOrBlank()) continue
+                if (reply.isNullOrBlank()) {
+                    BotLog.add(prefs, "   ↳ no reply (unknown or turned-off command)")
+                    continue
+                }
                 lastReplyAt[chat] = now
+                why = if (keyword != null) "word trigger" else "command"
             }
-            send(n, prefs.replyTag + reply)
+            val ok = send(n, prefs.replyTag + reply)
+            BotLog.add(prefs, if (ok) "   ↳ sent ($why)" else "   ↳ FAILED to send: no Reply button on this notification")
         }
     }
 

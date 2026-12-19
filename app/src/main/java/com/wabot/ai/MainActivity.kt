@@ -69,6 +69,9 @@ class MainActivity : AppCompatActivity() {
             save()
             startActivity(Intent(this, CommandsActivity::class.java))
         }
+        button(root, "Debug log (send this if something fails)") {
+            startActivity(Intent(this, LogActivity::class.java))
+        }
 
         heading(root, "Bot settings")
         botName = field(root, "Bot name (shown in .menu)", prefs.botName)
@@ -96,7 +99,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val granted = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
-        status.text = if (granted) "✅ Notification access granted" else "❌ Notification access NOT granted – tap button 1"
+        status.text = if (granted) {
+            "✅ Notification access granted"
+        } else {
+            "❌ Notification access NOT granted – tap button 1"
+        }
     }
 
     override fun onPause() {

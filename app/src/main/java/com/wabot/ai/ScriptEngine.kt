@@ -1,7 +1,10 @@
 package com.wabot.ai
 
 import org.json.JSONObject
+import org.mozilla.javascript.BaseFunction
 import org.mozilla.javascript.ContextFactory
+import org.mozilla.javascript.ScriptRuntime
+import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptableObject
 import org.mozilla.javascript.Undefined
 import java.text.SimpleDateFormat
@@ -54,7 +57,6 @@ object ScriptEngine {
             cx.optimizationLevel = -1                 // required on Android (no runtime bytecode)
             cx.languageVersion = JsContext.VERSION_ES6
             cx.instructionObserverThreshold = 20000
-            cx.wrapFactory.isJavaPrimitiveWrap = false
             return cx
         }
 
@@ -66,18 +68,25 @@ object ScriptEngine {
 
     private val factory = Factory()
 
+    // only pure JavaScript here; everything that needs the app is added as plain functions below
     private const val PRELUDE = """
 var argv = args.trim() === "" ? [] : args.trim().split(/\s+/);
-function say(s) { api.say(String(s)); }
-function rand(a, b) { return api.rand(Math.floor(a), Math.floor(b)); }
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
-function get(k) { return String(api.get(String(k))); }
-function set(k, v) { api.set(String(k), String(v)); }
-function points() { return api.points(); }
-function addPoints(n) { api.addPoints(Math.floor(n)); }
-function time() { return String(api.time()); }
-function date() { return String(api.date()); }
 """
+
+    private fun str(a: List<Any?>, i: Int): String = if (i < a.size) JsContext.toString(a[i]) else ""
+    private fun num(a: List<Any?>, i: Int): Int = if (i < a.size) JsContext.toNumber(a[i]).toInt() else 0
+
+    /** Adds a JavaScript function that runs Kotlin code (no Java reflection involved). */
+    private fun def(scope: Scriptable, name: String, body: (List<Any?>) -> Any?) {
+        val f = object : BaseFunction() {
+            override fun call(
+                cx: JsContext?, s: Scriptable?, thisObj: Scriptable?, args: Array<out Any?>?
+            ): Any? = body(args?.toList() ?: emptyList())
+        }
+        ScriptRuntime.setFunctionProtoAndParent(f, scope)
+        ScriptableObject.putProperty(scope, name, f)
+    }
 
     fun run(code: String, prefs: Prefs, chat: String, sender: String, text: String, args: String): String {
         val api = ScriptApi(prefs, chat, sender)
@@ -86,15 +95,22 @@ function date() { return String(api.date()); }
         try {
             factory.start.set(System.currentTimeMillis())
             val scope = cx.initSafeStandardObjects()
-            fun put(name: String, v: Any?) {
-                ScriptableObject.putProperty(scope, name, JsContext.javaToJS(v, scope))
-            }
-            put("api", api)
-            put("sender", sender)
-            put("chat", chat)
-            put("text", text)
-            put("args", args)
-            put("prefix", prefs.prefix)
+
+            def(scope, "say") { a -> api.say(str(a, 0)); Undefined.instance }
+            def(scope, "rand") { a -> api.rand(num(a, 0), num(a, 1)).toDouble() }
+            def(scope, "get") { a -> api.get(str(a, 0)) }
+            def(scope, "set") { a -> api.set(str(a, 0), str(a, 1)); Undefined.instance }
+            def(scope, "points") { _ -> api.points().toDouble() }
+            def(scope, "addPoints") { a -> api.addPoints(num(a, 0)); Undefined.instance }
+            def(scope, "time") { _ -> api.time() }
+            def(scope, "date") { _ -> api.date() }
+
+            ScriptableObject.putProperty(scope, "sender", sender)
+            ScriptableObject.putProperty(scope, "chat", chat)
+            ScriptableObject.putProperty(scope, "text", text)
+            ScriptableObject.putProperty(scope, "args", args)
+            ScriptableObject.putProperty(scope, "prefix", prefs.prefix)
+
             cx.evaluateString(scope, PRELUDE, "prelude", 1, null)
             val result = cx.evaluateString(scope, "(function(){\n$clean\n})()", "command", 1, null)
             val ret = if (result == null || result is Undefined) "" else JsContext.toString(result)
@@ -105,7 +121,7 @@ function date() { return String(api.date()); }
                 else -> said
             }
         } catch (e: Throwable) {
-            return "⚠️ Script error: " + (e.message ?: e.javaClass.simpleName).take(150)
+            return "⚠️ Script error: " + e.javaClass.simpleName + ": " + (e.message ?: "").take(150)
         } finally {
             JsContext.exit()
         }

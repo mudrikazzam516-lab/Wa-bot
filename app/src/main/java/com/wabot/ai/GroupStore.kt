@@ -10,6 +10,8 @@ data class Chat(val name: String, var type: String, var enabled: Boolean)
 object GroupStore {
     private const val KEY = "groups"
 
+    private fun norm(s: String) = s.replace(Regex("\\p{Cf}"), "").trim().lowercase()
+
     private var cache: MutableList<Chat>? = null
 
     @Synchronized
@@ -40,7 +42,7 @@ object GroupStore {
     @Synchronized
     fun discover(ctx: Context, name: String) {
         val l = all(ctx)
-        if (l.none { it.name.equals(name, true) }) {
+        if (l.none { norm(it.name) == norm(name) }) {
             val type = if (name.contains("communit", true)) "community" else "group"
             l.add(Chat(name, type, false))
             save(ctx, l)
@@ -50,7 +52,7 @@ object GroupStore {
     @Synchronized
     fun add(ctx: Context, name: String, type: String, enabled: Boolean = true) {
         val l = all(ctx)
-        val existing = l.firstOrNull { it.name.equals(name, true) }
+        val existing = l.firstOrNull { norm(it.name) == norm(name) }
         if (existing != null) { existing.type = type; existing.enabled = enabled }
         else l.add(Chat(name, type, enabled))
         save(ctx, l)
@@ -58,12 +60,12 @@ object GroupStore {
 
     @Synchronized
     fun isEnabled(ctx: Context, name: String): Boolean =
-        all(ctx).any { it.name.equals(name, true) && it.enabled }
+        all(ctx).any { norm(it.name) == norm(name) && it.enabled }
 
     @Synchronized
     fun setEnabled(ctx: Context, name: String, v: Boolean) {
         val l = all(ctx)
-        l.filter { it.name.equals(name, true) }.forEach { it.enabled = v }
+        l.filter { norm(it.name) == norm(name) }.forEach { it.enabled = v }
         save(ctx, l)
     }
 
@@ -77,14 +79,14 @@ object GroupStore {
     @Synchronized
     fun setType(ctx: Context, name: String, type: String) {
         val l = all(ctx)
-        l.filter { it.name.equals(name, true) }.forEach { it.type = type }
+        l.filter { norm(it.name) == norm(name) }.forEach { it.type = type }
         save(ctx, l)
     }
 
     @Synchronized
     fun remove(ctx: Context, name: String) {
         val l = all(ctx)
-        l.removeAll { it.name.equals(name, true) }
+        l.removeAll { norm(it.name) == norm(name) }
         save(ctx, l)
     }
 }

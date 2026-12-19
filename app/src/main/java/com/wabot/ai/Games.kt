@@ -3,7 +3,14 @@ package com.wabot.ai
 import org.json.JSONObject
 import kotlin.random.Random
 
-class GameCtx(val prefs: Prefs, val chat: String, val sender: String, val args: String) {
+class GameCtx(
+    val prefs: Prefs,
+    val chat: String,
+    val sender: String,
+    val args: String,
+    /** schedule(delayMs) { text-to-send-or-null } – lets a game send a message later (used by .bomb). */
+    val schedule: (Long, () -> String?) -> Unit = { _, _ -> }
+) {
     val p: String get() = prefs.prefix
 }
 
@@ -49,11 +56,64 @@ object Games {
     private val hangs = HashMap<String, Hang>()
     private val quests = HashMap<String, Quest>()
 
+    private class Bomb(val letter: Char)
+    private val bombs = HashMap<String, Bomb>()
+    private val bombLetters = "ABCDEGHIJKLMNPRSTUW"
+
     @Synchronized
-    fun handle(prefs: Prefs, chat: String, sender: String, cmd: String, args: String): String? {
+    fun handle(
+        prefs: Prefs, chat: String, sender: String, cmd: String, args: String,
+        schedule: (Long, () -> String?) -> Unit
+    ): String? {
         val c = commands.firstOrNull { cmd in it.names } ?: return null
         if (CustomCommands.isDisabled(prefs, c.names.first())) return null
-        return c.run(GameCtx(prefs, chat, sender, args))
+        return c.run(GameCtx(prefs, chat, sender, args, schedule))
+    }
+
+    /**
+     * Plain messages (no prefix) while a game is running count as answers,
+     * so players don't have to type .a <answer>. Returns null if the message is not an answer.
+     */
+    @Synchronized
+    fun tryAnswer(prefs: Prefs, chat: String, sender: String, text: String): String? {
+        val t = text.trim()
+        if (t.isEmpty()) return null
+        val c = GameCtx(prefs, chat, sender, t)
+
+        val b = bombs[chat]
+        if (b != null) {
+            val word = t.lowercase()
+            if (word.length >= 2 && word.all { it.isLetter() }) {
+                return if (word.first().uppercaseChar() == b.letter) {
+                    bombs.remove(chat)
+                    score(c, 3)
+                    "✅ $sender menang! \"$t\" bermula dengan \"${b.letter}\" (+3 mata)"
+                } else {
+                    "❌ Mesti bermula dengan huruf \"${b.letter}\""
+                }
+            }
+            return null
+        }
+
+        val q = quests[chat]
+        if (q != null) {
+            val l = t.lowercase()
+            val isAnswer = if (q.letter.isNotEmpty()) {
+                (l.length == 1 && l[0] in 'a'..'d') || l == q.text
+            } else {
+                t.toIntOrNull() != null
+            }
+            if (isAnswer) return answer(c)
+        }
+
+        if (guesses.containsKey(chat) && t.toIntOrNull() != null) return guess(c)
+
+        val h = hangs[chat]
+        if (h != null) {
+            val l = t.lowercase()
+            if (l.all { it.isLetter() } && (l.length == 1 || l.length == h.word.length)) return hguess(c)
+        }
+        return null
     }
 
     /** Built-in commands, used by the command editor screen. */
@@ -316,8 +376,26 @@ object Games {
 
     private fun me(c: GameCtx) = "⭐ ${c.sender}, you have *${Scores.of(c.prefs, c.chat, c.sender)}* points."
 
+    private fun bomb(c: GameCtx): String {
+        if (bombs.containsKey(c.chat)) return "💣 Bom masih aktif! Cepat jawab."
+        val secs = c.args.trim().toIntOrNull()?.coerceIn(3, 30) ?: 5
+        val b = Bomb(bombLetters.random())
+        bombs[c.chat] = b
+        c.schedule(secs * 1000L) {
+            synchronized(Games) {
+                if (bombs[c.chat] === b) {
+                    bombs.remove(c.chat)
+                    "💥 *BOOM!* Masa tamat, tiada siapa menjawab. Cuba lagi dengan ${c.p}bomb"
+                } else {
+                    null
+                }
+            }
+        }
+        return "💣 *BOM!*\nsebutkan kata yang bermula dengan huruf \"${b.letter}\"\n⏳ $secs saat!"
+    }
+
     private fun stopAll(c: GameCtx): String {
-        guesses.remove(c.chat); hangs.remove(c.chat); quests.remove(c.chat)
+        guesses.remove(c.chat); hangs.remove(c.chat); quests.remove(c.chat); bombs.remove(c.chat)
         return "🛑 All running games stopped."
     }
 
@@ -330,6 +408,7 @@ object Games {
         GameCmd(listOf("hangman"), "hangman", "Start hangman", "Games") { hangman(it) },
         GameCmd(listOf("h"), "h <letter>", "Guess a hangman letter", "Games") { hguess(it) },
         GameCmd(listOf("rps"), "rps <rock|paper|scissors>", "Rock paper scissors vs bot", "Games") { rps(it) },
+        GameCmd(listOf("bomb"), "bomb [seconds]", "Word bomb: say a word with the letter before time runs out", "Games") { bomb(it) },
         GameCmd(listOf("slots"), "slots", "Spin the slot machine", "Games") { slots(it) },
         GameCmd(listOf("dice"), "dice [sides]", "Roll a die", "Games") { dice(it) },
         GameCmd(listOf("roll"), "roll 2d6", "Roll several dice", "Games") { roll(it) },

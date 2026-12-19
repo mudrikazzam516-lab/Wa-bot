@@ -37,6 +37,6 @@ class Prefs(ctx: Context) {
         set(v) = putRaw("botName", v)
 
     var cooldownSec: Int
-        get() = sp.getInt("cooldown", 2)
+        get() = sp.getInt("cooldown", 0)
         set(v) { sp.edit().putInt("cooldown", v).apply() }
 }

@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
@@ -16,8 +18,10 @@ import androidx.core.app.RemoteInput
  * a message notification from them arrives.
  */
 class BotListenerService : NotificationListenerService() {
+    private val handler = Handler(Looper.getMainLooper())
     private val lastSeen = HashMap<String, Long>()
     private val lastReplyAt = HashMap<String, Long>()
+    private val lastNotif = HashMap<String, Notification>()   // newest notification per chat (for timed messages)
     private val waPackages = setOf("com.whatsapp", "com.whatsapp.w4b")
 
     override fun onListenerDisconnected() {
@@ -45,6 +49,7 @@ class BotListenerService : NotificationListenerService() {
         val chat = (if (!convTitle.isNullOrBlank()) convTitle else titleExtra)
             .replace(Regex("\\s*\\(\\d+ (new )?messages?\\)$"), "").trim()
         if (chat.isEmpty()) return
+        lastNotif[chat] = n
 
         val prefs = Prefs(this)
         if (isGroup) GroupStore.discover(this, chat)
@@ -60,6 +65,7 @@ class BotListenerService : NotificationListenerService() {
 
         val tag = prefs.replyTag.trim()
         val p = prefs.prefix
+        val schedule = scheduler(chat, prefs)
 
         for (m in msgs.filter { it.timestamp > prev }.takeLast(3)) {
             val sender = m.person?.name?.toString()?.trim()
@@ -69,31 +75,53 @@ class BotListenerService : NotificationListenerService() {
             if (tag.isNotEmpty() && text.startsWith(tag)) continue   // our own reply
 
             val isCmd = p.isNotEmpty() && text.startsWith(p) && text.length > p.length
-            val keyword = if (isCmd) null else CustomCommands.matchKeyword(prefs, text)
-            if (!isCmd && keyword == null) continue
 
-            val now = System.currentTimeMillis()
-            if (now - (lastReplyAt[chat] ?: 0L) < prefs.cooldownSec * 1000L) continue
+            // 1) plain message that answers a running game (no cooldown, must be instant)
+            var reply: String? = null
+            if (!isCmd && prefs.gamesEnabled) {
+                reply = try { Games.tryAnswer(prefs, chat, sender, text) } catch (e: Exception) { null }
+            }
 
-            val reply = try { buildReply(prefs, chat, sender, text, keyword) } catch (e: Exception) { null }
-            if (reply.isNullOrBlank()) continue
-            lastReplyAt[chat] = now
+            // 2) commands and word triggers
+            if (reply == null) {
+                val keyword = if (isCmd) null else CustomCommands.matchKeyword(prefs, text)
+                if (!isCmd && keyword == null) continue
+                val now = System.currentTimeMillis()
+                if (now - (lastReplyAt[chat] ?: 0L) < prefs.cooldownSec * 1000L) continue
+                reply = try { buildReply(prefs, chat, sender, text, keyword, schedule) } catch (e: Exception) { null }
+                if (reply.isNullOrBlank()) continue
+                lastReplyAt[chat] = now
+            }
             send(n, prefs.replyTag + reply)
         }
     }
 
-    private fun buildReply(prefs: Prefs, chat: String, sender: String, text: String, keyword: Custom?): String? {
-        if (keyword != null) return CustomCommands.render(keyword, sender, chat)
+    /** Lets a game send a message after a delay (e.g. the bomb timer). */
+    private fun scheduler(chat: String, prefs: Prefs): (Long, () -> String?) -> Unit = { delay, fn ->
+        handler.postDelayed({
+            try {
+                val r = fn()
+                val notif = lastNotif[chat]
+                if (!r.isNullOrBlank() && notif != null) send(notif, prefs.replyTag + r)
+            } catch (e: Exception) { }
+        }, delay)
+    }
+
+    private fun buildReply(
+        prefs: Prefs, chat: String, sender: String, text: String, keyword: Custom?,
+        schedule: (Long, () -> String?) -> Unit
+    ): String? {
+        if (keyword != null) return CustomCommands.render(prefs, keyword, sender, chat, text, text)
         val body = text.substring(prefs.prefix.length).trim()
         val cmd = body.substringBefore(' ').lowercase()
         val args = body.substringAfter(' ', "").trim()
 
         // your own commands win over built-in ones with the same name
-        CustomCommands.find(prefs, cmd)?.let { return CustomCommands.render(it, sender, chat) }
+        CustomCommands.find(prefs, cmd)?.let { return CustomCommands.render(prefs, it, sender, chat, text, args) }
 
         return when (cmd) {
             "menu", "help", "start" -> Games.menu(prefs)
-            else -> if (prefs.gamesEnabled) Games.handle(prefs, chat, sender, cmd, args) else null
+            else -> if (prefs.gamesEnabled) Games.handle(prefs, chat, sender, cmd, args, schedule) else null
         }
     }
 

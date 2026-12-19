@@ -10,15 +10,21 @@ data class Chat(val name: String, var type: String, var enabled: Boolean)
 object GroupStore {
     private const val KEY = "groups"
 
+    private var cache: MutableList<Chat>? = null
+
     @Synchronized
     fun all(ctx: Context): MutableList<Chat> {
-        val arr = try { JSONArray(Prefs(ctx).getRaw(KEY, "[]")) } catch (e: Exception) { JSONArray() }
-        val out = mutableListOf<Chat>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            out.add(Chat(o.getString("name"), o.optString("type", "group"), o.optBoolean("enabled", false)))
+        val c = cache ?: run {
+            val arr = try { JSONArray(Prefs(ctx).getRaw(KEY, "[]")) } catch (e: Exception) { JSONArray() }
+            val out = mutableListOf<Chat>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(Chat(o.getString("name"), o.optString("type", "group"), o.optBoolean("enabled", false)))
+            }
+            cache = out
+            out
         }
-        return out
+        return c.map { it.copy() }.toMutableList()   // copies, so callers can edit freely
     }
 
     private fun save(ctx: Context, list: List<Chat>) {
@@ -27,6 +33,7 @@ object GroupStore {
             arr.put(JSONObject().put("name", it.name).put("type", it.type).put("enabled", it.enabled))
         }
         Prefs(ctx).putRaw(KEY, arr.toString())
+        cache = list.map { it.copy() }.toMutableList()
     }
 
     /** Called when a group message notification shows up. New groups start switched OFF. */

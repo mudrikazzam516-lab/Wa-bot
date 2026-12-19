@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
         botName = field(root, "Bot name (shown in .menu)", prefs.botName)
         prefix = field(root, "Command prefix", prefs.prefix)
         replyTag = field(root, "Tag added to every bot reply (also stops loops)", prefs.replyTag)
-        cooldown = field(root, "Cooldown per chat (seconds)", prefs.cooldownSec.toString(), number = true)
+        cooldown = field(root, "Cooldown per chat in seconds (0 = instant)", prefs.cooldownSec.toString(), number = true)
         sw(root, "Mini games / games enabled", prefs.gamesEnabled) { prefs.gamesEnabled = it }
         sw(root, "Also reply in private (1-to-1) chats", prefs.replyPrivate) { prefs.replyPrivate = it }
         button(root, "Save settings") {

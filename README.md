@@ -7,10 +7,10 @@ It needs no root access, WhatsApp API account, internet connection, or AI API ke
 
 - Choose which WhatsApp groups and communities the bot answers in.
 - Use `.menu` to view mini games and commands.
-- Create custom replies in the app, including random alternatives (`||`) and `{sender}`, `{chat}`, `{time}`,
-  `{date}`, and `{random}` placeholders.
-- Optionally trigger a custom reply when a message contains a chosen word.
-- Enable or disable built-in games and configure the bot name, command prefix, and cooldown.
+- Create custom text replies with random alternatives (`||`) and `{sender}`, `{chat}`, `{time}`, `{date}`, and
+  `{random}` placeholders.
+- Create advanced JavaScript commands with per-chat saved values, points, random choices, and timed game replies.
+- Run built-in games, including timed bomb and answer-by-plain-message game modes.
 
 ## Build
 

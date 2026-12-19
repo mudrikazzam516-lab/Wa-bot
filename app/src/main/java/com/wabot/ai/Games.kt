@@ -52,18 +52,28 @@ object Games {
     @Synchronized
     fun handle(prefs: Prefs, chat: String, sender: String, cmd: String, args: String): String? {
         val c = commands.firstOrNull { cmd in it.names } ?: return null
+        if (CustomCommands.isDisabled(prefs, c.names.first())) return null
         return c.run(GameCtx(prefs, chat, sender, args))
     }
+
+    /** Built-in commands, used by the command editor screen. */
+    fun builtins(): List<GameCmd> = commands
 
     fun menu(prefs: Prefs): String {
         val p = prefs.prefix
         val sb = StringBuilder("🤖 *${prefs.botName} Menu*\n")
-        sb.append("\n*AI*\n${p}ai <question> – ask the AI\n${p}reset – clear AI memory for this chat\n")
         if (prefs.gamesEnabled) {
-            commands.groupBy { it.section }.forEach { (section, list) ->
-                sb.append("\n*$section*\n")
-                list.forEach { sb.append("${p}${it.usage} – ${it.desc}\n") }
-            }
+            commands.filter { !CustomCommands.isDisabled(prefs, it.names.first()) }
+                .groupBy { it.section }
+                .forEach { (section, list) ->
+                    sb.append("\n*$section*\n")
+                    list.forEach { sb.append("${p}${it.usage} – ${it.desc}\n") }
+                }
+        }
+        val custom = CustomCommands.all(prefs)
+        if (custom.isNotEmpty()) {
+            sb.append("\n*Custom*\n")
+            custom.forEach { sb.append("${p}${it.name}\n") }
         }
         return sb.toString().trim()
     }
